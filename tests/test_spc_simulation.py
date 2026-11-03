@@ -1,0 +1,159 @@
+"""Exercise the real spcm64.dll in SPC-150 simulation mode (no hardware needed)."""
+
+from __future__ import annotations
+
+import ctypes
+import time
+
+import pytest
+
+from pymmcore_bh_tcspc import SPC, SPCParam
+from pymmcore_bh_tcspc._dll import find_dll, spcm
+from pymmcore_bh_tcspc.spc import SIMULATION_INI
+
+requires_spcm_dll = pytest.mark.skipif(
+    find_dll("spcm64") is None, reason="spcm64.dll not found on this machine"
+)
+
+
+def test_struct_sizes_match_header():
+    # Sizes computed by hand from Spcm_def.h (pack 1).
+    assert ctypes.sizeof(spcm.rate_values) == 16
+    assert ctypes.sizeof(spcm.SPCModInfo) == 12
+    assert ctypes.sizeof(spcm.SPCMemConfig) == 20
+    assert ctypes.sizeof(spcm.SPC_Adjust_Para) == 4 * 2 + 9 * 4 + 2
+    assert ctypes.sizeof(spcm.SPC_EEP_Data) == 48 + ctypes.sizeof(spcm.SPC_Adjust_Para)
+    assert ctypes.sizeof(spcm.PhotInfo64) == 14
+    assert ctypes.sizeof(spcm.SPCdata) == 182
+
+
+@requires_spcm_dll
+def test_open_simulation_and_read_rates():
+    spc = SPC(SIMULATION_INI)
+    with spc:
+        assert spc.is_open
+        assert spc.is_simulation
+        mods = spc.active_modules
+        assert mods, "simulation should expose at least one SPC module"
+        assert all(m.module_type == spcm.M_SPC150 for m in mods)
+
+        m0 = mods[0].index
+        applied = spc.set_parameter(m0, SPCParam.RATE_COUNT_TIME, 0.1)
+        assert applied == pytest.approx(0.1)
+
+        rates = None
+        deadline = time.monotonic() + 3.0
+        while rates is None and time.monotonic() < deadline:
+            rates = spc.read_rates(m0)
+            time.sleep(0.05)
+        assert rates is not None, "rates never became ready"
+        assert rates.sync >= 0 and rates.cfd >= 0 and rates.tac >= 0 and rates.adc >= 0
+        assert spc.sync_state(m0) in (0, 1, 2)
+    assert not spc.is_open
+
+
+@requires_spcm_dll
+def test_select_modules_restricts_active_set():
+    with SPC(SIMULATION_INI) as spc:
+        all_mods = spc.active_modules
+        assert len(all_mods) >= 2
+        kept = spc.select_modules([all_mods[0].index, all_mods[1].index])
+        assert [m.index for m in kept] == [all_mods[0].index, all_mods[1].index]
+        assert len(spc.active_modules) == 2
+        # rates still readable on the kept modules
+        for _ in range(40):
+            if spc.read_rates(kept[1].index) is not None:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("rates not ready on selected module")
+
+
+def test_module_overrides_file_is_parsed(tmp_path):
+    from pymmcore_bh_tcspc.spc import module_overrides_file, read_module_overrides
+
+    ini = tmp_path / "spcm.ini"
+    path = module_overrides_file(ini)
+    assert path == tmp_path / "spcm_modules.ini"
+    assert read_module_overrides(path) == {}  # no file: nothing to apply
+    path.write_text("; comment\n[3F0707]   ; M2\ntac_offset = 5.10   ; as SPCM\nCFD_ZC_Level = -9.83\n[M1]\n")
+    assert read_module_overrides(path) == {"3F0707": {"tac_offset": 5.10, "cfd_zc_level": -9.83}, "M1": {}}
+    path.write_text("[M2]\ntac_offset = five\n")
+    with pytest.raises(ValueError, match="tac_offset"):
+        read_module_overrides(path)
+
+
+def test_the_shipped_overrides_give_m2_the_tac_offset_spcm_uses():
+    """SPCM's own file of this instrument (2026-10-02): M1 5.88 %, M2 (serial 3F0707) 5.10 %."""
+    from pymmcore_bh_tcspc.spc import DEFAULT_INI, module_overrides_file, read_module_overrides
+
+    assert read_module_overrides(module_overrides_file(DEFAULT_INI)) == {"3F0707": {"tac_offset": 5.10}}
+    # the simulation ini has no such file, so simulated modules stay identical
+    assert not module_overrides_file(SIMULATION_INI).exists()
+
+
+@requires_spcm_dll
+def test_per_module_overrides_are_applied_on_open(tmp_path):
+    """One ini for all cards, differences per module on top (the DLL has no per-module ini section)."""
+    import shutil
+
+    ini = tmp_path / "spcm_sim150.ini"
+    shutil.copy(SIMULATION_INI, ini)
+    (tmp_path / "spcm_sim150_modules.ini").write_text(
+        "[M2]\ntac_offset = 5.10\nno_such_parameter = 1\n[NOSERIAL]\ntac_gain = 3\n"
+    )
+    with SPC(ini) as spc:
+        m1, m2 = spc.active_modules[0].index, spc.active_modules[1].index
+        base = spc.get_parameter(m1, SPCParam.TAC_OFFSET)
+        other = spc.get_parameter(m2, SPCParam.TAC_OFFSET)
+        # the TAC offset is an 8-bit setting: 5.10 % becomes 13/255 = 5.098 %, the value in SPCM's file
+        assert other == pytest.approx(5.098, abs=0.01) and base != pytest.approx(other, abs=0.01)
+        assert spc.module_overrides == {m2: {"tac_offset": pytest.approx(5.098, abs=0.01)}}
+        assert spc.get_parameter(m2, SPCParam.TAC_GAIN) == spc.get_parameter(m1, SPCParam.TAC_GAIN)
+        # nothing is dropped silently
+        assert len(spc.override_warnings) == 2
+        assert any("unknown parameter 'no_such_parameter'" in w for w in spc.override_warnings)
+        assert any("[NOSERIAL] matches no active module" in w for w in spc.override_warnings)
+        # a re-init applies them again
+        spc.close()
+        spc.open()
+        assert spc.get_parameter(m2, SPCParam.TAC_OFFSET) == pytest.approx(5.098, abs=0.01)
+    # without the file the modules are identical
+    with SPC(SIMULATION_INI) as spc:
+        m1, m2 = spc.active_modules[0].index, spc.active_modules[1].index
+        assert spc.get_parameter(m1, SPCParam.TAC_OFFSET) == spc.get_parameter(m2, SPCParam.TAC_OFFSET)
+        assert spc.module_overrides == {} and spc.override_warnings == []
+
+
+@requires_spcm_dll
+def test_close_disarms_a_running_measurement_first():
+    """SPC_close under a running measurement left a module dead on the instrument (10-13)."""
+    spc = SPC(SIMULATION_INI)
+    spc.open()
+    m = spc.active_modules[0].index
+    spc.set_parameter(m, SPCParam.MODE, spcm.MODE_FIFO_32M)
+    spc.set_parameter(m, SPCParam.STOP_ON_TIME, 0)
+    spc.start_measurement(m)
+    assert spc.test_state(m) & spcm.SPC_ARMED
+    spc.close()  # stops the measurement itself, no error
+    assert not spc.is_open
+    with spc:
+        assert not (spc.test_state(m) & spcm.SPC_ARMED)
+
+
+@requires_spcm_dll
+def test_atexit_hook_closes_shared_instance():
+    from pymmcore_bh_tcspc import spc as spc_mod
+
+    inst = SPC.instance(SIMULATION_INI)
+    inst.open()
+    assert inst.is_open
+    spc_mod._close_at_exit()
+    assert not inst.is_open
+    spc_mod._close_at_exit()  # idempotent when already closed
+
+
+@requires_spcm_dll
+def test_error_string_roundtrip():
+    txt = spcm.error_string(-spcm.SPCError.RATES_NOT_RDY)
+    assert "rate" in txt.lower()

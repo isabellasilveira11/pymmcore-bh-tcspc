@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Docs site build output and Zensical cache
+site/
+.cache/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+
+# Data produced during acquisitions
+*.sdt
+*.spc
+*.ph
+data/
+
+# Local, machine-specific configuration (copy from config/*.example.ini)
+config/local/
+
+# Screenshots written by scripts/smoke_screenshot.py
+smoke.png
+smoke_napari.png
+
+# Local development notes, not part of the plugin
+CLAUDE.md
+SKILL.md

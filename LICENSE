@@ -1,0 +1,38 @@
+MIT License
+
+Copyright (c) 2026 Easun Arunachalam
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Hardware disclaimer (in addition to the MIT terms above)
+--------------------------------------------------------
+
+This software controls laboratory hardware (Becker & Hickl TCSPC modules,
+detector controllers and scanners, and the detectors, lasers and other
+equipment connected to them) through the vendor's libraries. It is provided
+with NO GUARANTEE that it works, that it works as described, or that it is fit
+for any purpose. USE IT ENTIRELY AT YOUR OWN RISK.
+
+The authors make NO ASSURANCE that this software will not damage, misconfigure
+or render inoperable your hardware (including, but not limited to, detectors,
+TCSPC modules, detector controllers and scanners), your data or your
+computer, and accept NO LIABILITY for any such damage or for any loss arising
+from its use. You are responsible for checking its behavior on your own
+system before relying on it.

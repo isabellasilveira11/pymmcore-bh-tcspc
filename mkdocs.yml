@@ -1,0 +1,83 @@
+site_name: pymmcore-bh-tcspc
+site_description: Becker & Hickl TCSPC (SPC-150), DCC-100 and GVD-120 control for napari-micromanager / pymmcore-plus
+site_url: https://easunarunachalam.github.io/pymmcore-bh-tcspc/
+repo_url: https://github.com/easunarunachalam/pymmcore-bh-tcspc
+repo_name: easunarunachalam/pymmcore-bh-tcspc
+edit_uri: edit/main/docs/
+copyright: MIT License
+
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - content.tabs.link
+    - content.code.copy
+    - content.action.edit
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths: [src]
+          inventories:
+            - https://pymmcore-plus.github.io/pymmcore-plus/objects.inv
+            - https://pymmcore-plus.github.io/useq-schema/objects.inv
+            - https://napari.org/stable/objects.inv
+            - https://numpy.org/doc/stable/objects.inv
+          options:
+            # The code base uses Sphinx-style cross references (:class:`SPC`,
+            # :meth:`SPC.open`) with free-form prose, not Google / numpy sections.
+            docstring_style: sphinx
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: true
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            members_order: source
+            filters: ["!^_"]
+            heading_level: 2
+            merge_init_into_class: true
+            docstring_section_style: list
+
+nav:
+  - Home: index.md
+  - Installation: installation.md
+  - Hardware:
+      - Overview: hardware/index.md
+      - SPC-150 TCSPC modules: hardware/spc-150.md
+      - DCC-100 detector controller: hardware/dcc-100.md
+      - GVD-120 scanner: hardware/gvd-120.md
+  - Configuration: configuration.md
+  - Usage:
+      - Quick start: usage/quickstart.md
+      - Control panel: usage/control-panel.md
+      - Count rates and detectors: usage/rates-and-detectors.md
+      - Scanner: usage/scanner.md
+      - Preview (Scan Sync In): usage/preview.md
+      - TCSPC data collection (FIFO imaging): usage/data-collection.md
+      - Point measurement and FCS: usage/point-measurement.md
+      - Live panel: usage/live-panel.md
+      - Micro-Manager devices: usage/micromanager-devices.md
+      - Data files and scripts: usage/data-files.md
+      - Remembered settings and session log: usage/settings-and-logs.md
+  - Safety: safety.md
+  - Troubleshooting: troubleshooting.md
+  - API reference: api/index.md
+  - Contributing: contributing.md
+  - Changelog: changelog.md

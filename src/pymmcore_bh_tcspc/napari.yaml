@@ -1,0 +1,35 @@
+name: pymmcore-bh-tcspc
+display_name: Becker & Hickl TCSPC
+contributions:
+  commands:
+    - id: pymmcore-bh-tcspc.control_panel
+      title: BH control panel (all panels in one independent window)
+      python_name: pymmcore_bh_tcspc.widgets:BHControlPanelLauncher
+    - id: pymmcore-bh-tcspc.rates_widget
+      title: BH count rates
+      python_name: pymmcore_bh_tcspc.widgets:BHRatesWidget
+    - id: pymmcore-bh-tcspc.scanner_widget
+      title: BH scanner (GVD-120) with preview
+      python_name: pymmcore_bh_tcspc.widgets:BHScannerWidget
+    - id: pymmcore-bh-tcspc.fifo_widget
+      title: BH TCSPC data collection
+      python_name: pymmcore_bh_tcspc.widgets:BHDataCollectionWidget
+    - id: pymmcore-bh-tcspc.point_widget
+      title: BH point measurement (parked beam)
+      python_name: pymmcore_bh_tcspc.widgets:BHPointWidget
+    - id: pymmcore-bh-tcspc.live_widget
+      title: BH live trace and arrival-time histogram
+      python_name: pymmcore_bh_tcspc.widgets:BHLivePanel
+  widgets:
+    - command: pymmcore-bh-tcspc.control_panel
+      display_name: BH Control Panel
+    - command: pymmcore-bh-tcspc.rates_widget
+      display_name: BH Rates
+    - command: pymmcore-bh-tcspc.scanner_widget
+      display_name: BH Scanner
+    - command: pymmcore-bh-tcspc.fifo_widget
+      display_name: BH TCSPC Data Collection
+    - command: pymmcore-bh-tcspc.point_widget
+      display_name: BH Point Measurement
+    - command: pymmcore-bh-tcspc.live_widget
+      display_name: BH Live

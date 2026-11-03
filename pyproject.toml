@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pymmcore-bh-tcspc"
+version = "0.0.1"
+description = "Becker & Hickl TCSPC (SPC-150), DCC-100 and GVD-120 control for napari-micromanager / pymmcore-plus"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Easun Arunachalam" }]
+classifiers = [
+    "Framework :: napari",
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+]
+dependencies = [
+    "numpy",
+    "qtpy",
+    "superqt",
+    "pyqtgraph",
+    "pymmcore-plus",
+]
+
+[project.optional-dependencies]
+napari = ["napari", "napari-micromanager"]
+test = ["pytest", "pytest-qt"]
+docs = ["zensical", "mkdocstrings[python]"]
+
+# napari discovers the plugin through this entry point (npe2 manifest).
+[project.entry-points."napari.manifest"]
+pymmcore-bh-tcspc = "pymmcore_bh_tcspc:napari.yaml"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pymmcore_bh_tcspc = ["napari.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyqt6"
