@@ -44,7 +44,7 @@ class FakePointSPC(FakeFifoSPC):
     def fire_trigger(self):
         self.trigger_pending.clear()
 
-    def init_buf_stream(self, fifo_type, stream_type, what, mt_clock):
+    def init_buf_stream(self, fifo_type, stream_type, what, mt_clock, mod=0):
         # FakeFifoSPC maps stream handle -> module by index; several runs on one fake (the
         # widget tests measure twice) must hand out the module indices again
         h = len(self.streams) % len(self.active_modules)

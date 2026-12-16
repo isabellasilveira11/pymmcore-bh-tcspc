@@ -497,7 +497,7 @@ class PointAcquisition:
                 stream_type = fv.stream_type | spcm.MARK_STREAM
                 if not want_raw:
                     stream_type |= spcm.FREE_BUF_STREAM  # buffers freed once extracted
-                streams[m] = s.init_buf_stream(fv.fifo_type, stream_type, what, fv.mt_clock)
+                streams[m] = s.init_buf_stream(fv.fifo_type, stream_type, what, fv.mt_clock, m)
                 counters[m] = PointCounter(cfg.hist_bins)
                 counters[m].set_trace_bin(cfg.trace_bin_s, fv.mt_clock)
                 if fcs is not None:

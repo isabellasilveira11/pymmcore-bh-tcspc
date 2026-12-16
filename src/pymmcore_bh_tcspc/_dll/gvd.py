@@ -159,12 +159,12 @@ class GVDdata(_Packed):
         ("scan_rate", C.c_short),
         ("park_center", C.c_short),
         ("scan_trigger", C.c_short),
+        ("control2", C.c_ushort),  # gvd_def.h (GVD DLL 2.2): control2 follows scan_trigger
         ("l3_power", C.c_float),
         ("l4_power", C.c_float),
         ("multiplex2", C.c_ushort),
         ("multiplex3", C.c_ushort),
         ("lasers_active1_4", C.c_ushort),
-        ("control2", C.c_ushort),
         ("sreserve", C.c_short),
     ]
 

@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 
 DEFAULT_ROOT = Path(r"C:\Program Files (x86)\BH_with_DLL")
+# Standard vendor install location (TCSPC Package installer), tried after DEFAULT_ROOT.
+FALLBACK_ROOTS = (Path(r"C:\Program Files (x86)\BH"),)
 
 # name -> relative path under the vendor install root
 _VENDOR_LAYOUT = {
@@ -37,6 +39,7 @@ def candidate_paths(name: str) -> list[Path]:
     if env_dir:
         paths.append(Path(env_dir) / f"{name}.dll")
     paths.append(DEFAULT_ROOT / _VENDOR_LAYOUT[name])
+    paths.extend(root / _VENDOR_LAYOUT[name] for root in FALLBACK_ROOTS)
     return paths
 
 
@@ -45,6 +48,43 @@ def find_dll(name: str) -> Path | None:
         if p.is_file():
             return p
     return None
+
+
+def file_version(path: str | Path) -> tuple[int, int, int, int] | None:
+    """The Windows file version (e.g. ``(5, 3, 0, 0)``) of ``path``, or ``None`` if unavailable."""
+    if sys.platform != "win32":
+        return None
+    try:
+        ver = ctypes.WinDLL("version")
+        size = ver.GetFileVersionInfoSizeW(str(path), None)
+        if not size:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        if not ver.GetFileVersionInfoW(str(path), 0, size, buf):
+            return None
+        ptr, n = ctypes.c_void_p(), ctypes.c_uint()
+        if not ver.VerQueryValueW(buf, "\\", ctypes.byref(ptr), ctypes.byref(n)) or n.value < 52:
+            return None
+        # VS_FIXEDFILEINFO: dwSignature, dwStrucVersion, dwFileVersionMS, dwFileVersionLS, ...
+        ms, ls = (ctypes.c_uint32 * 4).from_address(ptr.value)[2:4]
+        return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+    except Exception:
+        return None
+
+
+def loaded_dll_version(dll: ctypes.CDLL) -> tuple[int, int, int, int] | None:
+    """File version of an already loaded DLL (looked up by its module handle)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        k32 = ctypes.WinDLL("kernel32")
+        k32.GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint]
+        if not k32.GetModuleFileNameW(dll._handle, buf, len(buf)):
+            return None
+        return file_version(buf.value)
+    except Exception:
+        return None
 
 
 def load_dll(name: str) -> ctypes.CDLL:

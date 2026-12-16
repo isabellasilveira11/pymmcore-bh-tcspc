@@ -14,7 +14,7 @@ import ctypes as C
 from enum import IntEnum
 from functools import lru_cache
 
-from ._loader import load_dll
+from ._loader import load_dll, loaded_dll_version
 
 MAX_NO_OF_SPC = 32
 
@@ -334,7 +334,13 @@ class SPCdata(_Packed):
         ("chan_enable", C.c_ulong),
         ("chan_slope", C.c_ulong),
         ("chan_spec_no", C.c_ulong),
-        ("x_axis_type", C.c_short),
+        # SPCM DLL > 5.0 (Spcm_def.h of 5.3): x_axis_type (short) became tdc_control (unsigned
+        # long), followed by tdc_offset[4] and reserve[56] to keep the struct at 256 bytes.
+        # SPC_get_parameters on DLL 5.3 writes all 256 bytes, so the buffer must be this large;
+        # an older DLL writes fewer bytes, which is harmless.
+        ("tdc_control", C.c_ulong),
+        ("tdc_offset", C.c_float * 4),
+        ("reserve", C.c_char * 56),
     ]
 
 
@@ -504,6 +510,12 @@ _PROTOTYPES: dict[str, list] = {
 }
 
 
+# SPCM DLL 5.3 (and possibly 5.1/5.2, not checked) added a leading ``short mod_no`` to
+# SPC_init_buf_stream. Calling it with the 5.0 argument list shifts every argument by one
+# (fifo_type is taken as the module number) and fails with -33 "module not active".
+_INIT_BUF_STREAM_WITH_MOD = [_short, _short, _short, _short, C.c_int, C.c_uint]
+
+
 @lru_cache(maxsize=1)
 def lib() -> C.CDLL:
     """Load ``spcm64.dll`` once and attach prototypes."""
@@ -512,7 +524,22 @@ def lib() -> C.CDLL:
         fn = getattr(dll, name)
         fn.argtypes = argtypes
         fn.restype = C.c_short
+    ver = loaded_dll_version(dll)
+    dll.bh_file_version = ver
+    dll.bh_stream_takes_mod = ver is None or ver[:2] > (5, 0)  # unknown version: assume a current DLL
+    if dll.bh_stream_takes_mod:
+        dll.SPC_init_buf_stream.argtypes = _INIT_BUF_STREAM_WITH_MOD
     return dll
+
+
+def dll_version() -> tuple[int, int, int, int] | None:
+    """File version of the loaded ``spcm64.dll`` (e.g. ``(5, 3, 0, 0)``), ``None`` if unknown."""
+    return lib().bh_file_version
+
+
+def init_buf_stream_takes_module(dll: C.CDLL | None = None) -> bool:
+    """True when this DLL's SPC_init_buf_stream has the leading ``mod_no`` argument (DLL > 5.0)."""
+    return bool((dll if dll is not None else lib()).bh_stream_takes_mod)
 
 
 class SPCDLLError(RuntimeError):

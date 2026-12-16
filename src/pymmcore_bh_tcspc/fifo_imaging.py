@@ -577,7 +577,7 @@ class FifoImagingAcquisition:
                 stream_type = fv.stream_type | spcm.MARK_STREAM
                 if not want_raw:
                     stream_type |= spcm.FREE_BUF_STREAM  # buffers freed once extracted
-                streams[m] = s.init_buf_stream(fv.fifo_type, stream_type, what, fv.mt_clock)
+                streams[m] = s.init_buf_stream(fv.fifo_type, stream_type, what, fv.mt_clock, m)
                 binners[m] = PhotonBinner(
                     cfg.size_x, cfg.size_y, cfg.time_bins, cfg.use_pixel_markers, pixel_mt,
                     dtype=cfg.cube_dtype, max_frames=target or None,

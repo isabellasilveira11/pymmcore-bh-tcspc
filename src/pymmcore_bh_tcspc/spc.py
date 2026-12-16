@@ -571,10 +571,18 @@ class SPC:
         check(ret, "SPC_get_fifo_init_vars")
         return FifoInitVars(ft.value, st.value, mt.value, hdr.value)
 
-    def init_buf_stream(self, fifo_type: int, stream_type: int, what_to_read: int, mt_clock: int) -> int:
-        """Create a buffered photon stream; returns the stream handle."""
+    def init_buf_stream(self, fifo_type: int, stream_type: int, what_to_read: int, mt_clock: int, mod: int = 0) -> int:
+        """Create a buffered photon stream; returns the stream handle.
+
+        ``mod`` is passed only to SPCM DLLs newer than 5.0, whose SPC_init_buf_stream takes the
+        module number as its first argument.
+        """
+        args = (int(fifo_type), int(stream_type), int(what_to_read), int(mt_clock), 0)
         with self.lock:
-            hndl = spcm.lib().SPC_init_buf_stream(int(fifo_type), int(stream_type), int(what_to_read), int(mt_clock), 0)
+            lib = spcm.lib()
+            if spcm.init_buf_stream_takes_module(lib):
+                args = (int(mod), *args)
+            hndl = lib.SPC_init_buf_stream(*args)
         check(hndl, "SPC_init_buf_stream")
         return int(hndl)
 

@@ -138,7 +138,7 @@ class FakeFifoSPC:
     def fifo_init_vars(self, mod):
         return FifoInitVars(fifo_type=spcm.FIFO_IMG, stream_type=spcm.BH_STREAM, mt_clock=250, spc_header=0)
 
-    def init_buf_stream(self, fifo_type, stream_type, what, mt_clock):
+    def init_buf_stream(self, fifo_type, stream_type, what, mt_clock, mod=0):
         h = len(self.streams)
         self.streams.append(h)
         self.stream_types.append(int(stream_type))

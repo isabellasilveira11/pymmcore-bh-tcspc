@@ -24,7 +24,7 @@ def test_struct_sizes_match_header():
     assert ctypes.sizeof(spcm.SPC_Adjust_Para) == 4 * 2 + 9 * 4 + 2
     assert ctypes.sizeof(spcm.SPC_EEP_Data) == 48 + ctypes.sizeof(spcm.SPC_Adjust_Para)
     assert ctypes.sizeof(spcm.PhotInfo64) == 14
-    assert ctypes.sizeof(spcm.SPCdata) == 182
+    assert ctypes.sizeof(spcm.SPCdata) == 256  # SPCM DLL 5.3 header: "keep always total size = 256 B"
 
 
 @requires_spcm_dll
