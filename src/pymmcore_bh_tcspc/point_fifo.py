@@ -168,7 +168,9 @@ class PointResult:
     elapsed_s: float
     config: PointConfig
     end_time_s: dict[int, float] = field(default_factory=dict)  # module -> macro time of the last entry (s)
-    mt_clock_0p1ns: dict[int, int] = field(default_factory=dict)
+    mt_clock_0p1ns: dict[int, float] = field(default_factory=dict)  # macro-time tick, 0.1 ns units
+    mt_resol: dict[int, int] = field(default_factory=dict)  # raw DLL mt_clock (fs on the SPC-QC-104), for .sdt
+    tick_s: dict[int, float] = field(default_factory=dict)  # macro-time tick in seconds
     raw_files: dict[int, Path] = field(default_factory=dict)  # module -> .spc written
     raw_words: dict[int, int] = field(default_factory=dict)  # module -> 16-bit words written (incl. header)
     stale_words: dict[int, int] = field(default_factory=dict)  # module -> FIFO words discarded before start
@@ -216,7 +218,7 @@ class PointCounter:
         # correlator feed); None = nobody listening
         self.photon_sink: Callable[[np.ndarray], None] | None = None
 
-    def set_trace_bin(self, seconds: float, mt_clock_0p1ns: int) -> None:
+    def set_trace_bin(self, seconds: float, mt_clock_0p1ns: float) -> None:
         if seconds <= 0:
             self.trace_bin_ticks = 0
             return
@@ -254,7 +256,7 @@ class PointCounter:
             return self.hist_micro.reshape(self.hist_bins, -1).sum(axis=1)
         return self.hist_micro.copy()
 
-    def live_snapshot(self, mt_clock_0p1ns: int) -> dict:
+    def live_snapshot(self, mt_clock_0p1ns: float) -> dict:
         return {
             "hist_micro": self.hist,
             "trace": self.trace.copy(),
@@ -276,7 +278,7 @@ class _LiveFCS:
     measurement correlates everything that is still pending.
     """
 
-    def __init__(self, cfg: PointConfig, mods: Sequence[int], mt_clocks: dict[int, int]):
+    def __init__(self, cfg: PointConfig, mods: Sequence[int], mt_clocks: dict[int, float]):
         self.mods = list(mods)
         self.auto: dict[int, MultiTauCorrelator] = {}
         for m in self.mods:
@@ -403,6 +405,8 @@ class PointAcquisition:
             s.set_parameter(m, SPCParam.COLLECT_TIME, cfg.exposure_s)
             s.set_parameter(m, SPCParam.TRIGGER, _trigger_word(cfg.trigger, self._modules, m))
             s.set_parameter(m, SPCParam.MASTER_CLOCK, 1 if cfg.master_clock else 0)
+            if hasattr(s, "enable_tdc_inputs"):
+                s.enable_tdc_inputs(m)  # SPC-QC-104: inputs are off unless switched on
         self.config = cfg
         self._configured = True
         # The abort / finish flags are cleared here, on the caller's thread, and NOT at the start
@@ -472,7 +476,8 @@ class PointAcquisition:
 
         streams: dict[int, int] = {}
         counters: dict[int, PointCounter] = {}
-        mt_clocks: dict[int, int] = {}
+        mt_clocks: dict[int, float] = {}
+        mt_raw: dict[int, int] = {}
         raw_files: dict[int, BinaryIO] = {}
         raw_words: dict[int, int] = {m: 0 for m in self._modules}
         raw_written_bufs: dict[int, int] = {m: 0 for m in self._modules}
@@ -488,7 +493,8 @@ class PointAcquisition:
         try:
             for m in mods:
                 fv = s.fifo_init_vars(m)
-                mt_clocks[m] = fv.mt_clock
+                mt_clocks[m] = fv.mt_clock_0p1ns
+                mt_raw[m] = fv.mt_clock
             if cfg.fcs:
                 fcs = _LiveFCS(cfg, mods, mt_clocks)
             for m in mods:
@@ -499,7 +505,7 @@ class PointAcquisition:
                     stream_type |= spcm.FREE_BUF_STREAM  # buffers freed once extracted
                 streams[m] = s.init_buf_stream(fv.fifo_type, stream_type, what, fv.mt_clock, m)
                 counters[m] = PointCounter(cfg.hist_bins)
-                counters[m].set_trace_bin(cfg.trace_bin_s, fv.mt_clock)
+                counters[m].set_trace_bin(cfg.trace_bin_s, fv.mt_clock_0p1ns)
                 if fcs is not None:
                     counters[m].photon_sink = fcs.sink(m)
                 if want_raw:
@@ -661,6 +667,8 @@ class PointAcquisition:
             config=cfg,
             end_time_s={m: c.last_mt * mt_clocks[m] * 1e-10 for m, c in counters.items()},
             mt_clock_0p1ns=mt_clocks,
+            mt_resol=mt_raw,
+            tick_s={m: v * 1e-10 for m, v in mt_clocks.items()},
             raw_files={m: Path(cfg.raw_spc_paths[m]) for m in raw_files},
             raw_words={m: n for m, n in raw_words.items() if m in raw_files},
             stale_words=stale,
@@ -714,6 +722,7 @@ class PointAcquisition:
                 self.measure_info(m),
                 module_index=m,
                 mt_clock_0p1ns=result.mt_clock_0p1ns.get(m, 0),
+                mt_resol=result.mt_resol.get(m),
                 photons=result.photons.get(m, 0),
                 collect_time_s=self.config.exposure_s,
                 end_time_s=result.end_time_s.get(m, 0.0),
@@ -840,6 +849,7 @@ def save_point_npz(path: str | Path, result: PointResult, mod: int) -> None:
         exposure_s=cfg.exposure_s,
         end_time_s=result.end_time_s.get(mod, 0.0),
         mt_clock_0p1ns=result.mt_clock_0p1ns.get(mod, 0),
+        tick_s=result.tick_s.get(mod, result.mt_clock_0p1ns.get(mod, 0) * 1e-10),
         park_x_percent=offs[0],
         park_y_percent=offs[1],
         overruns=result.overruns.get(mod, 0),

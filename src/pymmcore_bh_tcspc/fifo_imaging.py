@@ -178,7 +178,9 @@ class FifoImage:
     fifo_overflow: bool
     elapsed_s: float
     config: FifoImagingConfig
-    mt_clock_0p1ns: dict[int, int] = field(default_factory=dict)
+    mt_clock_0p1ns: dict[int, float] = field(default_factory=dict)  # macro-time tick, 0.1 ns units
+    mt_resol: dict[int, int] = field(default_factory=dict)  # raw DLL mt_clock (fs on the SPC-QC-104), for .sdt
+    tick_s: dict[int, float] = field(default_factory=dict)  # macro-time tick in seconds
     raw_files: dict[int, Path] = field(default_factory=dict)  # module -> .spc written
     raw_words: dict[int, int] = field(default_factory=dict)  # module -> 16-bit words written
     saturated: dict[int, int] = field(default_factory=dict)  # module -> pixel-bins clipped (uint16 cubes)
@@ -212,8 +214,15 @@ class PhotonBinner:
         pixel_mt: float = 0.0,
         dtype=np.uint32,
         max_frames: int | None = None,
+        first_pix: int = 0,
+        first_line: int = 0,
     ):
         self.size_x, self.size_y, self.time_bins = int(size_x), int(size_y), int(time_bins)
+        # lead-in of every line / frame (GVD ScanInfo.first_pix / first_line): the scanner's pixel
+        # clock runs for the whole line period (170 clocks for a 128-pixel line on the GVD-120),
+        # so the image starts at pixel clock first_pix of the line, line first_line of the frame
+        self.first_pix = max(int(first_pix), 0)
+        self.first_line = max(int(first_line), 0)
         self.use_pixel_markers = use_pixel_markers
         self.max_frames = max_frames  # photons of frames beyond this index are ignored
         self.pixel_mt = float(pixel_mt)  # pixel time in macro-time ticks (time-based mode)
@@ -244,11 +253,11 @@ class PhotonBinner:
         self.trace = np.zeros(0, dtype=np.uint32)
         self.trace_max_bins = 1_000_000
 
-    def set_trace_bin(self, seconds: float, mt_clock_0p1ns: int) -> None:
+    def set_trace_bin(self, seconds: float, mt_clock_0p1ns: float) -> None:
         tick = max(mt_clock_0p1ns, 1) * 1e-10
         self.trace_bin_ticks = max(int(round(seconds / tick)), 1)
 
-    def live_snapshot(self, mt_clock_0p1ns: int) -> dict:
+    def live_snapshot(self, mt_clock_0p1ns: float) -> dict:
         """Copies of the live histogram / trace for display (cheap: a few thousand values).
 
         The histogram is delivered with the acquisition's number of time bins
@@ -300,15 +309,15 @@ class PhotonBinner:
         frame_idx = self.frames + np.cumsum(is_f)
         lines_total = self.lines_total + np.cumsum(is_l)
         lines_at_frame = np.maximum.accumulate(np.where(is_f, lines_total, self._lines_at_frame))
-        y = lines_total - lines_at_frame - 1  # -1 before the first line of a frame
+        y = lines_total - lines_at_frame - 1 - self.first_line  # < 0 before the first image line
 
         if self.use_pixel_markers:
             pixels_total = self.pixels_total + np.cumsum(is_p)
             pixels_at_line = np.maximum.accumulate(np.where(is_l, pixels_total, self._pixels_at_line))
-            x = pixels_total - pixels_at_line - 1
+            x = pixels_total - pixels_at_line - 1 - self.first_pix
         else:
             mt_at_line = np.maximum.accumulate(np.where(is_l, mt, self._mt_at_line))
-            x = np.floor((mt - mt_at_line) / max(self.pixel_mt, 1e-9)).astype(np.int64)
+            x = np.floor((mt - mt_at_line) / max(self.pixel_mt, 1e-9)).astype(np.int64) - self.first_pix
             pixels_total = None
 
         valid = is_ph & (frame_idx >= 1) & (y >= 0) & (y < self.size_y) & (x >= 0) & (x < self.size_x)
@@ -359,7 +368,7 @@ class PhotonBinner:
             return 0
         return min(self.lines_total - self._lines_at_frame, self.size_y)
 
-    def timing(self, mt_clock_0p1ns: int) -> dict[str, float]:
+    def timing(self, mt_clock_0p1ns: float) -> dict[str, float]:
         """Marker-derived times in seconds for the .sdt description block."""
         tick = mt_clock_0p1ns * 1e-10
 
@@ -447,6 +456,8 @@ class FifoImagingAcquisition:
                 # moves COLLECT_TIME out of reach
                 s.set_parameter(m, SPCParam.STOP_ON_TIME, 0)
             s.set_parameter(m, SPCParam.TRIGGER, self._trigger_word(m))
+            if hasattr(s, "enable_tdc_inputs"):
+                s.enable_tdc_inputs(m)  # SPC-QC-104: inputs are off unless switched on
         self.config = cfg
         self._configured = True
         # cleared here (caller's thread), not in acquire(): an abort issued right after the panel
@@ -555,7 +566,8 @@ class FifoImagingAcquisition:
 
         streams: dict[int, int] = {}
         binners: dict[int, PhotonBinner] = {}
-        mt_clocks: dict[int, int] = {}
+        mt_clocks: dict[int, float] = {}
+        mt_raw: dict[int, int] = {}
         raw_files: dict[int, BinaryIO] = {}
         raw_words: dict[int, int] = {m: 0 for m in self._modules}
         raw_written_bufs: dict[int, int] = {m: 0 for m in self._modules}  # stream buffers already saved
@@ -569,10 +581,11 @@ class FifoImagingAcquisition:
         try:
             for m in self._modules:
                 fv = s.fifo_init_vars(m)
-                mt_clocks[m] = fv.mt_clock
+                mt_clocks[m] = fv.mt_clock_0p1ns
+                mt_raw[m] = fv.mt_clock
                 if not cfg.use_pixel_markers:
                     pt = cfg.pixel_time_s or info.pixel_time
-                    pixel_mt = pt / (fv.mt_clock * 1e-10)
+                    pixel_mt = pt / fv.tick_s
                 want_raw = m in cfg.raw_spc_paths
                 stream_type = fv.stream_type | spcm.MARK_STREAM
                 if not want_raw:
@@ -581,8 +594,9 @@ class FifoImagingAcquisition:
                 binners[m] = PhotonBinner(
                     cfg.size_x, cfg.size_y, cfg.time_bins, cfg.use_pixel_markers, pixel_mt,
                     dtype=cfg.cube_dtype, max_frames=target or None,
+                    first_pix=getattr(info, "first_pix", 0), first_line=getattr(info, "first_line", 0),
                 )
-                binners[m].set_trace_bin(cfg.trace_bin_s, fv.mt_clock)
+                binners[m].set_trace_bin(cfg.trace_bin_s, fv.mt_clock_0p1ns)
                 if want_raw:
                     p = Path(cfg.raw_spc_paths[m])
                     p.parent.mkdir(parents=True, exist_ok=True)
@@ -822,6 +836,8 @@ class FifoImagingAcquisition:
             elapsed_s=time.monotonic() - t0,
             config=cfg,
             mt_clock_0p1ns=mt_clocks,
+            mt_resol=mt_raw,
+            tick_s={m: v * 1e-10 for m, v in mt_clocks.items()},
             raw_files={m: Path(cfg.raw_spc_paths[m]) for m in raw_files},
             raw_words={m: n for m, n in raw_words.items() if m in raw_files},
             saturated={m: b.saturated for m, b in binners.items()},
@@ -956,6 +972,7 @@ class FifoImagingAcquisition:
             self.measure_info(mod),
             module_index=mod,
             mt_clock_0p1ns=(image.mt_clock_0p1ns.get(mod, 0) if image else 0),
+            mt_resol=(image.mt_resol.get(mod) if image else None),
             photons=(image.photons.get(mod, 0) if image else int(cube.sum())),
             frames=whole + (1 if partial else 0),
             lines=(partial or cube.shape[0]) if image else 0,
@@ -1025,6 +1042,7 @@ def save_cube_npz(path: str | Path, image: FifoImage, mod: int) -> None:
         n_frames=cfg.n_frames,
         format=cfg.format,
         mt_clock_0p1ns=image.mt_clock_0p1ns.get(mod, 0),
+        tick_s=image.tick_s.get(mod, image.mt_clock_0p1ns.get(mod, 0) * 1e-10),
         timestamp=image.timestamp,
     )
 

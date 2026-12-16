@@ -655,3 +655,24 @@ def test_sdt_with_parameters_from_simulated_module(tmp_path):
         assert back[10, 20, 30] == 5 and back[0, 0, 0] == 65535 and int(back.sum()) == 65540
         assert int(spc.get_parameter(0, SPCParam.MODE)) == spcm.MODE_FIFO_32M  # untouched
         acq.stop()
+
+
+@pytest.mark.parametrize("pixel_markers", [True, False])
+def test_binner_skips_scanner_lead_in(pixel_markers):
+    """GVD pixel clocks run for the whole line (first_pix lead-in) and lines may lead in too."""
+    sx, sy, lead_x, lead_y = 4, 3, 2, 1
+    ppp = lambda y, x: 1 + (y + 2 * x) % 5  # noqa: E731  (<= 5 photons: stays inside a 10-tick pixel)
+    stream = make_stream(sx + lead_x + 1, sy + lead_y, n_frames=1, photons_per_pixel=ppp, pixel_mt=10)
+    b = PhotonBinner(sx, sy, 1, use_pixel_markers=pixel_markers, pixel_mt=10.0, first_pix=lead_x, first_line=lead_y)
+    b.add(stream)
+    expected = np.array([[ppp(y + lead_y, x + lead_x) for x in range(sx)] for y in range(sy)], dtype=np.uint32)
+    np.testing.assert_array_equal(b.intensity, expected)
+
+
+def test_fifo_init_vars_tick_units():
+    spc150 = FifoInitVars(fifo_type=spcm.FIFO_150, stream_type=spcm.BH_STREAM, mt_clock=250, spc_header=0)
+    assert not spc150.mt_in_fs and spc150.mt_clock_0p1ns == 250 and spc150.tick_s == pytest.approx(25e-9)
+    qc104 = FifoInitVars(fifo_type=spcm.FIFO_TDC, stream_type=spcm.BH_STREAM | spcm.TDC_STREAM, mt_clock=2048131, spc_header=0)
+    assert qc104.mt_in_fs
+    assert qc104.mt_clock_0p1ns == pytest.approx(20.48131)
+    assert qc104.tick_s == pytest.approx(2.048131e-9)

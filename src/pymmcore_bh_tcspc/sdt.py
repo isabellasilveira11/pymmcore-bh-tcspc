@@ -87,7 +87,7 @@ ID_FRAME = "\x04"
 MODULE_TYPE_CODES = {  # bhfile_header.revision bits 11-4
     130: 0x20, 600: 0x21, 630: 0x22, 700: 0x23, 730: 0x24, 830: 0x25, 140: 0x26, 930: 0x27,
     150: 0x28, 230: 0x29, 131: 0x2A, 160: 0x2B, 151: 0x2E, 152: 0x80, 161: 0x81, 162: 0x82,
-    132: 0x83, 180: 0x84, 181: 0x85, 182: 0x86, 185: 0x87,
+    132: 0x83, 180: 0x84, 181: 0x85, 182: 0x86, 185: 0x87, 104: 0x8B,  # SPC-QC-104
 }
 
 FILE_HEADER = np.dtype(
@@ -360,7 +360,7 @@ def measure_info_from_parameters(
     m = np.zeros(1, dtype=MEASURE_INFO)[0]
     g = params.get
     m["mod_ser_no"] = serial_no.encode()[:15]
-    m["mod_type"] = f"SPC-{module_type}".encode()[:15]
+    m["mod_type"] = ("SPC-QC-104" if module_type == 104 else f"SPC-{module_type}").encode()[:15]
     m["mod_type_code"] = module_type
     m["mod_fpga_ver"] = fpga_version
     m["cfd_ll"] = g("cfd_limit_low", 0.0)
@@ -432,12 +432,23 @@ def write_fifo_image_sdt(
     )
 
 
+
+def _mt_resol(part: dict) -> int:
+    """FCSInfo.mt_resol for a part: the raw DLL ``mt_clock`` when given (fs on the
+    SPC-QC-104, as SPCM writes it), else the 0.1 ns macro-time clock rounded."""
+    raw = part.get("mt_resol")
+    if raw is not None:
+        return int(raw)
+    return int(round(float(part["mt_clock_0p1ns"])))
+
+
 def fifo_image_part(
     cube: np.ndarray,
     meas: np.ndarray,
     *,
     module_index: int = 0,
-    mt_clock_0p1ns: int = 0,
+    mt_clock_0p1ns: float = 0,
+    mt_resol: int | None = None,
     photons: int = 0,
     frames: int = 0,
     lines: int = 0,
@@ -481,7 +492,7 @@ def _fifo_image_measure_info(part: dict, when: datetime) -> tuple[np.ndarray, np
         )
     data = np.ascontiguousarray(np.clip(cube, 0, 65535).astype("<u2"))
     module_index = int(part["module_index"])
-    mt_clock = int(part["mt_clock_0p1ns"])
+    mt_clock = _mt_resol(part)
 
     m = part["meas"].copy()
     m["time"] = when.strftime("%H:%M:%S").encode()
@@ -721,7 +732,8 @@ def fifo_decay_part(
     meas: np.ndarray,
     *,
     module_index: int = 0,
-    mt_clock_0p1ns: int = 0,
+    mt_clock_0p1ns: float = 0,
+    mt_resol: int | None = None,
     photons: int = 0,
     collect_time_s: float = 0.0,
     end_time_s: float = 0.0,
@@ -748,7 +760,7 @@ def _fifo_decay_measure_info(part: dict, when: datetime) -> tuple[np.ndarray, np
     # SPC_data_file_structure.h: a FIFO_DATA decay curve holds adc_re unsigned long (32-bit) points
     data = np.ascontiguousarray(np.clip(hist, 0, 0xFFFFFFFF).astype("<u4"))
     module_index = int(part["module_index"])
-    mt_clock = int(part["mt_clock_0p1ns"])
+    mt_clock = _mt_resol(part)
 
     m = part["meas"].copy()
     m["time"] = when.strftime("%H:%M:%S").encode()

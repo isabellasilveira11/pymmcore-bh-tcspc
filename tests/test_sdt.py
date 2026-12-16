@@ -156,3 +156,22 @@ def test_spcm_sample_file_is_understood():
     cube = read_image_block(SAMPLE, b, m)
     assert cube.shape == (int(m["image_y"]), int(m["image_x"]), int(m["adc_re"]))
     assert int(cube.sum()) == int(m["FCSInfo"]["calc_photons"])
+
+
+def test_qc104_module_code_and_raw_mt_resol(tmp_path):
+    """SPC-QC-104: module code 0x8b and FCSInfo.mt_resol = the DLL's femtosecond mt_clock."""
+    from pymmcore_bh_tcspc.sdt import fifo_decay_part, write_fifo_decays_sdt
+
+    meas = measure_info_from_parameters(module_type=104, serial_no="x", fpga_version=0, params=_params())
+    hist = np.arange(256, dtype=np.uint32)
+    part = fifo_decay_part(hist, meas, mt_clock_0p1ns=20.48131, mt_resol=2048131, photons=int(hist.sum()))
+    out = write_fifo_decays_sdt(tmp_path / "qc.sdt", [part])
+    s = read_sdt(out)
+    assert (int(s.header["revision"]) >> 4) & 0xFF == 0x8B
+    m = s.meas_infos[0]
+    assert m["mod_type"].rstrip(b"\x00") == b"SPC-QC-104"
+    assert int(m["FCSInfo"]["mt_resol"]) == 2048131
+    # without a raw value the 0.1 ns clock is rounded (SPC cards: exact)
+    part2 = fifo_decay_part(hist, meas, mt_clock_0p1ns=250.0, photons=1)
+    s2 = read_sdt(write_fifo_decays_sdt(tmp_path / "spc.sdt", [part2]))
+    assert int(s2.meas_infos[0]["FCSInfo"]["mt_resol"]) == 250

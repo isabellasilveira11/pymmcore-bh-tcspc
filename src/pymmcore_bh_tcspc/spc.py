@@ -45,6 +45,7 @@ __all__ = [
 _CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 DEFAULT_INI = _CONFIG_DIR / "spcm.ini"
 SIMULATION_INI = _CONFIG_DIR / "spcm_sim150.ini"
+SIMULATION_INI_QC104 = _CONFIG_DIR / "spcm_sim104.ini"  # SPC-QC-104 simulation (vendor ini, simulation = 104)
 
 
 def _mod_label(mod: int) -> str:
@@ -126,7 +127,14 @@ class SPCModule:
         return f"M{self.index + 1}"
 
     @property
+    def is_tdc(self) -> bool:
+        """SPC-QC-104 (TDC card: femtosecond macro-time units, inputs switched by TDC_CONTROL)."""
+        return self.module_type == spcm.M_TDC104
+
+    @property
     def type_name(self) -> str:
+        if self.is_tdc:
+            return "SPC-QC-104"
         return f"SPC-{self.module_type}" if self.module_type > 0 else "none"
 
     @property
@@ -381,6 +389,28 @@ class SPC:
     def __iter__(self) -> Iterator[SPCModule]:
         return iter(self.active_modules)
 
+    def module(self, mod: int) -> SPCModule | None:
+        """The active module with index ``mod`` (None if not active)."""
+        return next((m for m in self.active_modules if m.index == mod), None)
+
+    def is_tdc(self, mod: int) -> bool:
+        """True when module ``mod`` is an SPC-QC-104."""
+        info = self.module(mod)
+        return bool(info and info.is_tdc)
+
+    def enable_tdc_inputs(self, mod: int, fifo_routing: bool = True) -> None:
+        """SPC-QC-104: switch on IN1-4 (and record the input channel in FIFO data).
+
+        The vendor ini leaves TDC_CONTROL at 0, i.e. every input off: no sync,
+        no photons. No-op on other cards.
+        """
+        if not self.is_tdc(mod):
+            return
+        cur = int(self.get_parameter(mod, SPCParam.TDC_CONTROL))
+        want = cur | spcm.TDC_IN_ENABLE | (spcm.TDC_FIFO_ROUTING if fifo_routing else 0)
+        if want != cur:
+            self.set_parameter(mod, SPCParam.TDC_CONTROL, want)
+
     @property
     def mode(self) -> int:
         """``SPC_HARD`` (0) or the simulated module type (e.g. 150)."""
@@ -474,6 +504,8 @@ class SPC:
     # measurement control (histogram / scan modes)
     # ------------------------------------------------------------------ #
     def enable_sequencer(self, mod: int, enable: int) -> None:
+        if not enable and self.is_tdc(mod):
+            return  # the SPC-QC-104 has no sequencer (the DLL returns -23); off is its only state
         with self.lock:
             check(spcm.lib().SPC_enable_sequencer(mod, int(enable)), "SPC_enable_sequencer")
         _log.info("SPC_enable_sequencer %s %d", _mod_label(mod), int(enable))
@@ -710,8 +742,23 @@ class SPC:
 class FifoInitVars:
     fifo_type: int
     stream_type: int
-    mt_clock: int  # macro time clock in 0.1 ns units
+    mt_clock: int  # raw DLL value: 0.1 ns units for SPC cards, fs for TDC/DPC streams (see tick_s)
     spc_header: int  # first 32-bit word of a BH .spc file
+
+    @property
+    def mt_in_fs(self) -> bool:
+        """True when ``mt_clock`` is in femtoseconds (SPC-QC-104 / DPC-230 streams)."""
+        return bool(self.stream_type & (spcm.TDC_STREAM | spcm.DPC_STREAM))
+
+    @property
+    def tick_s(self) -> float:
+        """Macro-time tick in seconds, whatever the card."""
+        return self.mt_clock_0p1ns * 1e-10
+
+    @property
+    def mt_clock_0p1ns(self) -> float:
+        """Macro-time tick in 0.1 ns units (exact for SPC cards; 20.48131 on the SPC-QC-104)."""
+        return self.mt_clock / 1e5 if self.mt_in_fs else float(self.mt_clock)
 
 
 # numpy view of PhotInfo64 (packed: u8 mtime, u2 micro_time, u2 rout_chan, u2 flags = 14 bytes)

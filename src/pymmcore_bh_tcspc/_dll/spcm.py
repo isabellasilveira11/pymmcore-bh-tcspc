@@ -140,10 +140,15 @@ class SPCParam(IntEnum):
     MASTER_CLOCK = 49
     ADC_SAMPLE_DELAY = 50
     DETECTOR_TYPE = 51
-    X_AXIS_TYPE = 52
+    TDC_CONTROL = 52  # DLL >= 5.0; SPC-QC-104: bits 4-7 enable IN1-4, bits 16-18 FIFO routing IN1-3
+    X_AXIS_TYPE = 52  # pre-5.0 name of the same slot (alias)
     CHAN_ENABLE = 53
     CHAN_SLOPE = 54
     CHAN_SPEC_NO = 55
+    TDC_OFFSET1 = 56  # SPC-QC-104 per-channel offsets, ns (0 .. 32.256 in 0.512 steps)
+    TDC_OFFSET2 = 57
+    TDC_OFFSET3 = 58
+    TDC_OFFSET4 = 59
 
 
 # --------------------------------------------------------------------------- #
@@ -152,6 +157,7 @@ class SPCParam(IntEnum):
 
 SPC_HARD = 0  # hardware mode (SPC_get_mode / SPC_set_mode)
 SPC_SIMUL150 = 150  # simulation of SPC-150 (other SPC_SIMULxxx values == module type)
+TDC_SIMUL104 = 104  # simulation of SPC-QC-104
 
 M_WRONG_TYPE = -1
 M_SPC130 = 130
@@ -162,6 +168,11 @@ M_SPC152 = 152
 M_SPC160 = 160
 M_SPC180 = 180
 M_SPC830 = 830
+M_TDC104 = 104  # SPC-QC-104: four TDC (absolute photon timing) channels
+
+# SPC-QC-104 TDC_CONTROL bits
+TDC_IN_ENABLE = 0xF0  # bits 4-7: enable inputs IN1-4 (IN4 = sync)
+TDC_FIFO_ROUTING = 0x70000  # bits 16-18: record the input channel (IN1-3) in FIFO modes
 
 # initialization status (SPCModInfo.init / SPC_get_init_status)
 INIT_SPC_OK = 0
@@ -225,10 +236,14 @@ MODE_ROUT_OUT = 1  # FIFO mode
 MODE_SCAN_IN = 2  # Scan Sync In
 MODE_SCAN_OUT = 3
 MODE_FIFO_32M = 5  # FIFO imaging with markers
+MODE_TDC_ABS = 13  # SPC-QC-104 FIFO absolute time mode
+# The SPC-QC-104 supports only ROUT_IN, ROUT_OUT, FIFO_32M and TDC_ABS (no Scan Sync In/Out).
 
 # fifo types (SPC_get_fifo_init_vars)
 FIFO_150 = 7
 FIFO_IMG = 9
+FIFO_TDC = 11  # SPC-QC-104
+FIFO_TDC_ABS = 12
 
 # photon flags (PhotInfo64.flags)
 INV_PH = 1
@@ -241,7 +256,9 @@ P_MARK, L_MARK, F_MARK = MARK_0, MARK_1, MARK_2
 
 # stream types
 BH_STREAM = 0x1
+DPC_STREAM = 0x100  # DPC-230 data: mt_clock in fs
 MARK_STREAM = 0x200
+TDC_STREAM = 0x800  # SPC-QC-104 data: mt_clock in fs (2048131 = 2.048 ns), not 0.1 ns
 BUF_STREAM = 0x1000
 FREE_BUF_STREAM = 0x2000
 

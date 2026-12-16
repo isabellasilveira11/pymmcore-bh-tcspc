@@ -157,3 +157,33 @@ def test_atexit_hook_closes_shared_instance():
 def test_error_string_roundtrip():
     txt = spcm.error_string(-spcm.SPCError.RATES_NOT_RDY)
     assert "rate" in txt.lower()
+
+
+@requires_spcm_dll
+def test_qc104_simulation_point_fifo(tmp_path):
+    """SPC-QC-104 simulation: inputs switched on, femtosecond macro-time clock, QC-104 .sdt header."""
+    from pymmcore_bh_tcspc.gvd import GVD, SIMULATION_GVD_INI
+    from pymmcore_bh_tcspc.point_fifo import PointAcquisition, PointConfig
+    from pymmcore_bh_tcspc.sdt import read_sdt
+    from pymmcore_bh_tcspc.spc import SIMULATION_INI_QC104
+
+    spc, gvd = SPC(SIMULATION_INI_QC104), GVD(SIMULATION_GVD_INI)
+    with spc, gvd:
+        mods = spc.active_modules
+        assert mods and all(m.is_tdc and m.type_name == "SPC-QC-104" for m in mods)
+        spc.select_modules([0])
+        assert int(spc.get_parameter(0, SPCParam.TDC_CONTROL)) == 0  # vendor ini: every input off
+        gvd.park_beam(gvd.active_modules[0].index, 0.0, 0.0)
+        acq = PointAcquisition(spc, gvd)
+        acq.configure(PointConfig(exposure_s=0.5, hist_bins=4096))
+        ctrl = int(spc.get_parameter(0, SPCParam.TDC_CONTROL))
+        assert ctrl & spcm.TDC_IN_ENABLE == spcm.TDC_IN_ENABLE and ctrl & spcm.TDC_FIFO_ROUTING == spcm.TDC_FIFO_ROUTING
+        res = acq.acquire()
+        fv = spc.fifo_init_vars(0)
+        assert fv.fifo_type == spcm.FIFO_TDC and fv.mt_in_fs
+        assert res.photons[0] > 0
+        assert res.mt_resol[0] == fv.mt_clock and res.tick_s[0] == pytest.approx(fv.mt_clock * 1e-15)
+        assert 1e-9 < res.tick_s[0] < 1e-8  # ~2.05 ns, not the 0.1 ns-unit misreading (20 us)
+        s = read_sdt(acq.save_sdt_all(tmp_path / "qc.sdt", res))
+    assert (int(s.header["revision"]) >> 4) & 0xFF == 0x8B
+    assert int(s.meas_infos[0]["FCSInfo"]["mt_resol"]) == fv.mt_clock
