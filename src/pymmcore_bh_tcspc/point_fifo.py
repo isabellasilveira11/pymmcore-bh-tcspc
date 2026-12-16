@@ -651,6 +651,7 @@ class PointAcquisition:
                     pass
             # deliberately no GVD call here: the beam stays parked where it was
 
+        _ensure_rates(s, mods, rate_ranges)
         notes = [how[m] for m in mods if how[m]]
         stop_note = notes[0] if len(set(notes)) <= 1 and notes else "; ".join(f"M{m + 1}: {how[m]}" for m in mods if how[m])
         live_final = {m: c.live_snapshot(mt_clocks[m]) for m, c in counters.items()}
@@ -795,6 +796,24 @@ def _track_rates(s: SPC, mod: int, now: float, ranges: dict[int, dict[str, tuple
         v = float(getattr(rates, key))
         lo, hi = cur.get(key, (v, v))
         cur[key] = (min(lo, v), max(hi, v))
+
+
+def _ensure_rates(s: SPC, mods: Sequence[int], ranges: dict[int, dict[str, tuple[float, float]]]) -> None:
+    """One reading after the measurement for modules that got none during it.
+
+    A short exposure right after the SPC-QC-104's inputs were switched on ends
+    before its rate counters settle (~2 s); the .sdt still needs the SYNC rate
+    (analysis takes the laser period from it).
+    """
+    wait = getattr(s, "wait_rates_ready", None)
+    for m in mods:
+        if m in ranges or wait is None:
+            continue
+        try:
+            if wait(m):
+                _track_rates(s, m, float("inf"), ranges)  # inf: the panel cache always counts as stale
+        except Exception:
+            pass
 
 
 def _safe_usage(s: SPC, mod: int) -> float:

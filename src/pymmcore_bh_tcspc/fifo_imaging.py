@@ -828,6 +828,9 @@ class FifoImagingAcquisition:
             except Exception:
                 pass
 
+        from .point_fifo import _ensure_rates
+
+        _ensure_rates(s, self._modules, rate_ranges)
         return FifoImage(
             cubes={m: b.cube for m, b in binners.items()},
             intensity={m: b.intensity for m, b in binners.items()},

@@ -156,6 +156,10 @@ class SPC:
         install_file_log()
         self.recovered: list[int] = []  # modules re-claimed with force_use at the last open()
         self.last_rates: dict[int, tuple[float, Rates]] = {}  # module -> (time.monotonic(), last rates read)
+        # SPC-QC-104: SPC_read_rates returns 0 / stale values (not RATES_NOT_RDY) until a full
+        # integration window has passed after SPC_clear_rates, and for ~2 s after the inputs are
+        # switched on; read_rates reports "not ready" until this monotonic time (module -> t)
+        self._rates_valid_after: dict[int, float] = {}
         # per-module parameters applied on top of the ini at the last open() (see apply_module_overrides)
         self.module_overrides: dict[int, dict[str, float]] = {}  # module -> {parameter name: value the DLL applied}
         self.override_warnings: list[str] = []  # what could not be applied, in plain words
@@ -410,6 +414,9 @@ class SPC:
         want = cur | spcm.TDC_IN_ENABLE | (spcm.TDC_FIFO_ROUTING if fifo_routing else 0)
         if want != cur:
             self.set_parameter(mod, SPCParam.TDC_CONTROL, want)
+            # the first readings after switching inputs on are wrong (4 MHz, then 78.7 MHz for a
+            # 79.85 MHz sync on the instrument): hold them back
+            self._hold_rates(mod, 2.2)
 
     @property
     def mode(self) -> int:
@@ -468,6 +475,26 @@ class SPC:
         with self.lock:
             check(spcm.lib().SPC_clear_rates(mod), "SPC_clear_rates")
         _log.info("SPC_clear_rates %s", _mod_label(mod))
+        if self.is_tdc(mod):
+            try:
+                window = float(self.get_parameter(mod, SPCParam.RATE_COUNT_TIME)) or 1.0
+            except Exception:
+                window = 1.0
+            self._hold_rates(mod, window + 0.1)
+
+    def wait_rates_ready(self, mod: int, timeout: float = 3.0) -> bool:
+        """Sleep until :meth:`read_rates` may return valid values (SPC-QC-104 settling); False on timeout."""
+        wait = self._rates_valid_after.get(mod, 0.0) - time.monotonic()
+        if wait > timeout:
+            return False
+        while wait > 0:  # loop: time.monotonic() ticks in ~16 ms steps on Windows
+            time.sleep(wait + 0.02)
+            wait = self._rates_valid_after.get(mod, 0.0) - time.monotonic()
+        return True
+
+    def _hold_rates(self, mod: int, seconds: float) -> None:
+        until = time.monotonic() + seconds
+        self._rates_valid_after[mod] = max(self._rates_valid_after.get(mod, 0.0), until)
 
     def read_rates(self, mod: int) -> Rates | None:
         """Latest rates of module ``mod``; ``None`` if the DLL has none yet.
@@ -476,6 +503,8 @@ class SPC:
         0.25/0.1/0.05 s possible on SPC-15x) and returns ``SPC_RATES_NOT_RDY``
         until the first interval has elapsed.
         """
+        if time.monotonic() < self._rates_valid_after.get(mod, 0.0):
+            return None  # SPC-QC-104 rate counters not settled yet (see _rates_valid_after)
         rv = spcm.rate_values()
         with self.lock:
             ret = spcm.lib().SPC_read_rates(mod, C.byref(rv))

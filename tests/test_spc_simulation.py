@@ -182,6 +182,7 @@ def test_qc104_simulation_point_fifo(tmp_path):
         fv = spc.fifo_init_vars(0)
         assert fv.fifo_type == spcm.FIFO_TDC and fv.mt_in_fs
         assert res.photons[0] > 0
+        assert 0 in res.rates  # read after the counters settled, even for a short exposure
         assert res.mt_resol[0] == fv.mt_clock and res.tick_s[0] == pytest.approx(fv.mt_clock * 1e-15)
         assert 1e-9 < res.tick_s[0] < 1e-8  # ~2.05 ns, not the 0.1 ns-unit misreading (20 us)
         s = read_sdt(acq.save_sdt_all(tmp_path / "qc.sdt", res))
