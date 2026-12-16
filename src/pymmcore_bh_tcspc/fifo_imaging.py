@@ -218,9 +218,11 @@ class PhotonBinner:
         first_line: int = 0,
     ):
         self.size_x, self.size_y, self.time_bins = int(size_x), int(size_y), int(time_bins)
-        # lead-in of every line / frame (GVD ScanInfo.first_pix / first_line): the scanner's pixel
-        # clock runs for the whole line period (170 clocks for a 128-pixel line on the GVD-120),
-        # so the image starts at pixel clock first_pix of the line, line first_line of the frame
+        # lead-in of every line / frame (GVD ScanInfo.first_pix / first_line), skipped when the
+        # scanner reports one. The GVD-120 reports 0 at every size and zoom tried: it shifts the
+        # line pulse to compensate galvo lag, so the image starts at the first pixel clock after
+        # the line marker; its pixel clock then runs on through the x flyback (170 clocks per
+        # 128-pixel line at zoom 8), and those trailing clocks fall outside size_x and are dropped
         self.first_pix = max(int(first_pix), 0)
         self.first_line = max(int(first_line), 0)
         self.use_pixel_markers = use_pixel_markers
