@@ -331,3 +331,19 @@ def test_status_shows_how_the_modules_differ(qtbot):
     fake.get_parameters = lambda mod: params(5.882)
     text = w._describe_spc_settings()
     assert "M2: same." in text and "PER-MODULE SETTINGS NOT APPLIED" in text and "3F0000" in text
+
+
+def test_qc104_rate_bars_are_named_after_its_inputs():
+    from types import SimpleNamespace
+
+    from pymmcore_bh_tcspc.widgets._rates import _tdc_settings_text, channel_labels
+
+    assert channel_labels(SPCModule(0, 150, 0, 1, 0, 0)) == ("SYNC", "CFD", "TAC", "ADC")
+    assert channel_labels(SPCModule(0, 104, 0, 1, 0, 0)) == ("SYNC4", "CH1", "CH2", "CH3")
+    d = SimpleNamespace(cfd_limit_low=-30.0, cfd_limit_high=-40.0, cfd_zc_level=-50.0, sync_threshold=-20.0,
+                        tac_limit_high=1.0, sync_holdoff=2.0, cfd_holdoff=3.0, sync_zc_level=4.0,
+                        tac_range=16.385, tdc_control=0x700F0)
+    text = _tdc_settings_text("M1", d)
+    assert "CH1 thr -30.0 mV zc 1.0 mV" in text and "CH4 thr -20.0 mV zc 4.0 mV" in text
+    assert "inputs on: IN1, IN2, IN3, IN4" in text
+    assert "none (TDC_CONTROL 0)" in _tdc_settings_text("M1", SimpleNamespace(**{**vars(d), "tdc_control": 0}))

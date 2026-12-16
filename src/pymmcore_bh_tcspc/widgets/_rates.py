@@ -42,6 +42,13 @@ from ..dcc import DCC, DEFAULT_DCC_INI, SIMULATION_DCC_INI, DCCModule
 from ..spc import DEFAULT_INI, SIMULATION_INI, SPC, Rates, SPCModule
 
 _CHANNELS = ("SYNC", "CFD", "TAC", "ADC")
+# SPC-QC-104: the four rate fields are the counts of its inputs CH4 (sync), CH1, CH2, CH3
+_TDC_LABELS = ("SYNC4", "CH1", "CH2", "CH3")
+
+
+def channel_labels(module: SPCModule) -> tuple[str, ...]:
+    """Labels of the four rate bars for ``module`` (same order as sync / cfd / tac / adc)."""
+    return _TDC_LABELS if getattr(module, "is_tdc", False) else _CHANNELS
 _CHANNEL_COLORS = {
     "SYNC": QColor("#4fc34f"),
     "CFD": QColor("#c8c8c8"),
@@ -189,6 +196,7 @@ class ModuleRatesPanel(QWidget):
     def __init__(self, module: SPCModule, parent: QWidget | None = None):
         super().__init__(parent)
         self.module = module
+        self.labels = channel_labels(module)
         self._rates: Rates | None = None
         self._sync_state: int | None = None
         self.setToolTip(
@@ -277,7 +285,7 @@ class ModuleRatesPanel(QWidget):
 
         # --- bars
         vals = self.values()
-        for i, (name, v) in enumerate(zip(_CHANNELS, vals)):
+        for i, (name, label, v) in enumerate(zip(_CHANNELS, self.labels, vals)):
             cx = x0 + i * self._COL_W + self._COL_W / 2
             bx = cx - self._BAR_W / 2
             track = QRectF(bx, top, self._BAR_W, bar_h)
@@ -301,7 +309,7 @@ class ModuleRatesPanel(QWidget):
             p.drawText(
                 QRectF(cx - self._COL_W / 2, bottom + 1, self._COL_W, self._LABEL_H),
                 Qt.AlignmentFlag.AlignCenter,
-                name,
+                label,
             )
             # value box
             vb = QRectF(cx - self._COL_W / 2 + 1, bottom + self._LABEL_H, self._COL_W - 2, self._VALUE_H - 2)
@@ -604,6 +612,8 @@ class BHRatesWidget(QWidget):
             d = get(self._modules[0].index)
         except Exception:
             return ""
+        if getattr(self._modules[0], "is_tdc", False):
+            return _tdc_settings_text(self._modules[0].label, d)
         text = (
             f"SPC settings ({self._modules[0].label}): CFD low {d.cfd_limit_low:.1f} mV, zc {d.cfd_zc_level:.1f} mV; "
             f"SYNC thr {d.sync_threshold:.1f} mV, zc {d.sync_zc_level:.1f} mV, div {d.sync_freq_div}; "
@@ -896,3 +906,16 @@ class BHRatesWidget(QWidget):
             except Exception:
                 self._timer.stop()
         super().closeEvent(event)
+
+
+def _tdc_settings_text(label: str, d) -> str:
+    """SPC-QC-104 settings in its own terms (the SPCdata fields are reused, see the vendor spcm.ini)."""
+    thr = (d.cfd_limit_low, d.cfd_limit_high, d.cfd_zc_level, d.sync_threshold)  # CFD1..4 thresholds
+    zc = (d.tac_limit_high, d.sync_holdoff, d.cfd_holdoff, d.sync_zc_level)  # CFD1..4 zero-cross levels
+    ctrl = int(getattr(d, "tdc_control", 0))
+    on = [f"IN{i + 1}" for i in range(4) if ctrl & (1 << (4 + i))]
+    chans = "; ".join(f"CH{i + 1} thr {thr[i]:.1f} mV zc {zc[i]:.1f} mV" for i in range(4))
+    return (
+        f"SPC settings ({label}, SPC-QC-104): {chans}; TDC range {d.tac_range:.3f} ns; "
+        f"inputs on: {', '.join(on) if on else 'none (TDC_CONTROL 0)'}."
+    )

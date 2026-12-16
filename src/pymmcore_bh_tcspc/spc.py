@@ -12,6 +12,7 @@ documented as thread-safe.
 from __future__ import annotations
 
 import atexit
+import os
 import ctypes as C
 import threading
 import time
@@ -43,7 +44,10 @@ __all__ = [
 
 # Where the ini files live when nothing else is specified.
 _CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
-DEFAULT_INI = _CONFIG_DIR / "spcm.ini"
+# PYMMCORE_BH_SPCM_INI overrides the hardware default (e.g. config/spcm_qc104.ini on an SPC-QC-104:
+# config/spcm.ini holds SPC-150 values that the QC-104 would read as other CFD settings)
+DEFAULT_INI = Path(os.environ.get("PYMMCORE_BH_SPCM_INI") or (_CONFIG_DIR / "spcm.ini"))
+HARDWARE_INI_QC104 = _CONFIG_DIR / "spcm_qc104.ini"
 SIMULATION_INI = _CONFIG_DIR / "spcm_sim150.ini"
 SIMULATION_INI_QC104 = _CONFIG_DIR / "spcm_sim104.ini"  # SPC-QC-104 simulation (vendor ini, simulation = 104)
 
@@ -218,6 +222,11 @@ class SPC:
             self._open = True
             self._modules = self._enumerate()
             self.recovered = []
+            if any(m.is_tdc for m in self.active_modules) and self.ini_file.resolve() == (_CONFIG_DIR / "spcm.ini").resolve():
+                _log.warning(
+                    "SPC-QC-104 opened with %s, which holds SPC-150 values the QC-104 reads as other CFD "
+                    "settings; use %s (or set PYMMCORE_BH_SPCM_INI)", self.ini_file, HARDWARE_INI_QC104,
+                )
             if not self.active_modules:
                 # Nothing usable: release the DLL and report what was seen. Modules flagged
                 # "in use" belong to another process (SPCM, or a crashed session). They are

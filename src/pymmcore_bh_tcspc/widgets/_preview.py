@@ -377,7 +377,11 @@ class PreviewPanel(QWidget):
             self._set_status(f"SPC connect failed: {e}", error=True)
             return False
         if self._acq is None:
-            self._acq = ScanSyncAcquisition(self._spc)
+            try:
+                self._acq = ScanSyncAcquisition(self._spc)
+            except RuntimeError as e:  # ScanSyncUnsupported: SPC-QC-104
+                self._set_status(f"Preview unavailable: {e}.", error=True)
+                return False
         self._check_memory()
         return True
 

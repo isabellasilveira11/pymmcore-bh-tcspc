@@ -127,6 +127,10 @@ class ScanFrame:
     cycles: int = 0  # continuous mode: accumulation cycles completed since the last clear
 
 
+class ScanSyncUnsupported(RuntimeError):
+    """The SPC modules cannot run Scan Sync In (SPC-QC-104)."""
+
+
 class ScanSyncAcquisition:
     """Configure SPC modules for Scan Sync In and acquire frames."""
 
@@ -135,6 +139,12 @@ class ScanSyncAcquisition:
         self._modules = list(modules) if modules is not None else [m.index for m in spc.active_modules]
         if not self._modules:
             raise RuntimeError("no active SPC modules")
+        tdc = [m for m in self._modules if getattr(spc, "is_tdc", lambda _m: False)(m)]
+        if tdc:
+            raise ScanSyncUnsupported(
+                "the SPC-QC-104 has no Scan Sync In mode: no live preview with this card; "
+                "use FIFO imaging (it builds the image from the scan clocks)"
+            )
         self.config = ScanSyncConfig()
         self.mem: MemConfig | None = None
         self._configured = False

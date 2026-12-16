@@ -195,3 +195,14 @@ def test_continuous_refuses_sequencer():
     acq.configure(ScanSyncConfig(size_x=8, size_y=8, adc_resolution=0, use_sequencer=True))
     with pytest.raises(RuntimeError, match="sequencer"):
         acq.start_continuous()
+
+
+@pytest.mark.skipif(find_dll("spcm64") is None, reason="spcm64.dll not found on this machine")
+def test_scan_sync_refuses_the_qc104():
+    from pymmcore_bh_tcspc.scan_sync import ScanSyncAcquisition, ScanSyncUnsupported
+    from pymmcore_bh_tcspc.spc import SIMULATION_INI_QC104
+
+    with SPC(SIMULATION_INI_QC104) as s:
+        s.select_modules([0])
+        with pytest.raises(ScanSyncUnsupported, match="no Scan Sync In"):
+            ScanSyncAcquisition(s)
