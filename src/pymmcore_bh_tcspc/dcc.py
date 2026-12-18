@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import atexit
 import ctypes as C
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -28,10 +29,28 @@ from ._log import install_file_log, log, param_name
 
 _log = log.getChild("dcc")
 
-__all__ = ["DCC", "DCCModule", "DCCDLLError", "DCCParam"]
+__all__ = ["DCC", "DCCModule", "DCCDLLError", "DCCParam", "GainLimitError", "GAIN_PARAMS"]
+
+# connector number -> gain/HV parameter (connector 2 has no detector HV)
+GAIN_PARAMS = {1: DCCParam.C1_GAIN_HV, 3: DCCParam.C3_GAIN_HV}
+
+
+class GainLimitError(ValueError):
+    """A gain/HV above :attr:`DCC.GAIN_LIMIT_PCT` was requested."""
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ[name])
+    except (KeyError, ValueError):
+        return default
 
 _CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
-DEFAULT_DCC_INI = _CONFIG_DIR / "dcc100.ini"
+# Safe default: HPM-100-40 on connector 1, gain 0, connector 3 and cooler off.
+# PYMMCORE_BH_DCC_INI overrides it. LEGACY_DCC_INI is the two-detector instrument this
+# code came from (80.5 % gain on C1 and C3, C3 cooled): never the default.
+DEFAULT_DCC_INI = Path(os.environ.get("PYMMCORE_BH_DCC_INI") or (_CONFIG_DIR / "dcc100_hpm.ini"))
+LEGACY_DCC_INI = _CONFIG_DIR / "dcc100.ini"
 SIMULATION_DCC_INI = _CONFIG_DIR / "dcc100_sim.ini"
 
 
@@ -66,6 +85,15 @@ class DCC:
     INIT_ATTEMPTS = 4  # DCC_init tries before giving up on a card that reports no active module
     INIT_RETRY_S = 1.5  # pause between them
 
+    # --- detector protection (FLIM scope, HPM-100-40 on C1). Measured 2026-12-18 in the dark:
+    # counting onset 66 %, plateau 70-80 %, overload ~82 %. Every gain write is capped here,
+    # whatever the ini or the caller asks; PYMMCORE_BH_DCC_GAIN_LIMIT changes the cap.
+    GAIN_LIMIT_PCT = _env_float("PYMMCORE_BH_DCC_GAIN_LIMIT", 80.0)
+    GAIN_RAMP_STEP_PCT = 2.0  # ramp_gain: largest single upward step
+    GAIN_RAMP_DWELL_S = 0.25  # ... and the pause after each (8 %/s, 0 -> 75 % in ~10 s)
+    # detector-rate trip of the guard (counts/s, CFD/CH1-3 of any open SPC module)
+    MAX_DETECTOR_RATE = _env_float("PYMMCORE_BH_MAX_DETECTOR_RATE", 5e6)
+
     def __init__(self, ini_file: str | Path = DEFAULT_DCC_INI):
         self.ini_file = Path(ini_file)
         self.lock = threading.RLock()
@@ -74,6 +102,8 @@ class DCC:
         self._modules: list[DCCModule] = []
         self._outputs_enabled: dict[int, bool] = {}
         self.recovered: list[int] = []
+        self.last_trip: tuple[float, str] | None = None  # (time.time(), reason) of the last emergency_off
+        self._guard = None  # DetectorGuard, running while any output is enabled
 
     @classmethod
     def instance(cls, ini_file: str | Path | None = None) -> DCC:
@@ -193,6 +223,10 @@ class DCC:
                     self.enable_outputs(m.index, False)
                 except DCCDLLError:
                     pass
+            # ... and every session starts at gain 0, whatever the ini says (the gain is raised
+            # with ramp_gain once the outputs are on)
+            for m in self.active_modules:
+                self._zero_gains(m.index)
             return self.active_modules
 
     def _describe_modules(self) -> str:
@@ -213,9 +247,12 @@ class DCC:
         from the process so the next :meth:`open` starts from a freshly
         loaded DLL (the card otherwise stays "in use" for this process).
         """
+        self._stop_guard()
         with self.lock:
             if self._open:
                 _log.info("close (release=%s): outputs off", release)
+                for m in self.active_modules:
+                    self._zero_gains(m.index)
                 try:
                     for m in self.active_modules:
                         try:
@@ -316,6 +353,12 @@ class DCC:
                 # identical settings, powered them; SPCM's Enable re-sends the parameters.
                 data = self.get_parameters(mod)
                 check(dccdll.lib().DCC_set_parameters(mod, 1, C.byref(data)), "DCC_set_parameters")
+            if enable:
+                for conn, par in GAIN_PARAMS.items():
+                    if self.get_parameter(mod, par) > self.GAIN_LIMIT_PCT + 1e-3:
+                        raise GainLimitError(
+                            f"DCC{mod + 1} connector {conn} gain is above the {self.GAIN_LIMIT_PCT:g} % limit; "
+                            "outputs not enabled")
             check(dccdll.lib().DCC_enable_outputs(mod, 1 if enable else 0), "DCC_enable_outputs")
             self._outputs_enabled[mod] = bool(enable)
             if enable:
@@ -333,6 +376,89 @@ class DCC:
                     self.clear_overload(mod)
                 except DCCDLLError:
                     pass
+        if enable:
+            self._start_guard()
+        elif not any(self._outputs_enabled.values()):
+            self._stop_guard()
+
+    # ------------------------------------------------------------------ #
+    # gain and protection
+    # ------------------------------------------------------------------ #
+    def _zero_gains(self, mod: int) -> None:
+        for par in GAIN_PARAMS.values():
+            try:
+                self.set_parameter(mod, par, 0.0, send_to_hardware=True)
+            except Exception as e:  # keep going: the other connector, outputs off
+                _log.error("could not zero %s on DCC%d: %s", param_name(DCCParam, par), mod + 1, e)
+
+    def gain(self, mod: int, connector: int = 1) -> float:
+        return self.get_parameter(mod, GAIN_PARAMS[connector])
+
+    def ramp_gain(self, mod: int, target: float, connector: int = 1, abort=None) -> float:
+        """Move connector ``connector``'s gain/HV to ``target`` % in small steps; returns the gain reached.
+
+        Upward moves go in steps of :attr:`GAIN_RAMP_STEP_PCT` with a pause of
+        :attr:`GAIN_RAMP_DWELL_S` after each; the overload latch is checked after every
+        step and an overload calls :meth:`emergency_off` and stops the ramp. Downward
+        moves are immediate. ``target`` above :attr:`GAIN_LIMIT_PCT` raises
+        :class:`GainLimitError` before anything is changed. ``abort`` (an object with
+        ``is_set()``, e.g. ``threading.Event``) stops the ramp where it is.
+        """
+        par = GAIN_PARAMS[connector]
+        target = float(target)
+        if target > self.GAIN_LIMIT_PCT + 1e-6:
+            raise GainLimitError(f"gain {target:g} % is above the {self.GAIN_LIMIT_PCT:g} % limit")
+        if target < 0:
+            raise ValueError("gain must be >= 0 %")
+        current = self.get_parameter(mod, par)
+        if target <= current:
+            return self.set_parameter(mod, par, target)
+        _log.info("ramp DCC%d C%d gain %.1f -> %.1f %%", mod + 1, connector, current, target)
+        trips_before = self.last_trip
+        while current < target - 1e-6:
+            if abort is not None and abort.is_set():
+                _log.info("ramp aborted at %.1f %%", current)
+                break
+            if self.last_trip is not trips_before:
+                _log.warning("ramp stopped: guard tripped (%s)", self.last_trip[1])
+                break
+            current = self.set_parameter(mod, par, min(target, current + self.GAIN_RAMP_STEP_PCT))
+            time.sleep(self.GAIN_RAMP_DWELL_S)
+            if self.outputs_enabled(mod):
+                ovl = self.overload_state(mod)
+                if ovl:
+                    self.emergency_off(f"overload (0x{ovl:02x}) at {current:.1f} % gain during ramp")
+                    return self.get_parameter(mod, par)
+        return current
+
+    def emergency_off(self, reason: str) -> None:
+        """Gain 0 on every connector, then all outputs off, on every module. Never raises."""
+        _log.error("DETECTOR EMERGENCY OFF: %s", reason)
+        self.last_trip = (time.time(), reason)
+        with self.lock:
+            for m in self.active_modules:
+                self._zero_gains(m.index)
+                try:
+                    check(dccdll.lib().DCC_enable_outputs(m.index, 0), "DCC_enable_outputs")
+                    self._outputs_enabled[m.index] = False
+                except Exception as e:
+                    _log.error("emergency_off: outputs off failed on DCC%d: %s", m.index + 1, e)
+        self._stop_guard()
+
+    def _start_guard(self) -> None:
+        from .detector_guard import DetectorGuard
+
+        if self._guard is None or not self._guard.running:
+            self._guard = DetectorGuard(self, max_rate=self.MAX_DETECTOR_RATE)
+            self._guard.start()
+
+    def _stop_guard(self) -> None:
+        if self._guard is not None:
+            self._guard.stop()
+
+    @property
+    def guard(self):
+        return self._guard
 
     def describe_outputs(self, mod: int) -> str:
         """Human summary of what the module drives (from ``DCC_get_parameters``)."""
@@ -381,6 +507,9 @@ class DCC:
         return val.value
 
     def set_parameter(self, mod: int, par: DCCParam | int, value: float, send_to_hardware: bool = True) -> float:
+        if int(par) in (int(p) for p in GAIN_PARAMS.values()) and float(value) > self.GAIN_LIMIT_PCT + 1e-6:
+            raise GainLimitError(
+                f"{param_name(DCCParam, par)} = {value:g} % is above the {self.GAIN_LIMIT_PCT:g} % limit")
         with self.lock:
             check(
                 dccdll.lib().DCC_set_parameter(mod, int(par), 1 if send_to_hardware else 0, float(value)),

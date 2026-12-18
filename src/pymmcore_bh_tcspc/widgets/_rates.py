@@ -18,10 +18,13 @@ import time
 from pathlib import Path
 from typing import Protocol, Sequence
 
+import threading
+
 from qtpy.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from qtpy.QtGui import QColor, QFont, QPainter, QPen
 from qtpy.QtWidgets import (
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -467,6 +470,33 @@ class BHRatesWidget(QWidget):
         )
         self._clear_ovl_btn.clicked.connect(self.clear_overload)
         dcc_row.addWidget(self._clear_ovl_btn)
+        # gain/HV: every session starts at 0 %; raised in small steps (DCC.ramp_gain), capped
+        # at DCC.GAIN_LIMIT_PCT. The detector guard switches everything off on overload or
+        # a detector rate above DCC.MAX_DETECTOR_RATE.
+        self._gain_conn = QComboBox()
+        self._gain_conn.addItems(["C1", "C3"])
+        self._gain_conn.setToolTip("DCC connector whose gain/HV is set (HPM-100-40: C1)")
+        dcc_row.addWidget(self._gain_conn)
+        self._gain_spin = QDoubleSpinBox()
+        self._gain_spin.setRange(0.0, DCC.GAIN_LIMIT_PCT)
+        self._gain_spin.setDecimals(1)
+        self._gain_spin.setSingleStep(1.0)
+        self._gain_spin.setSuffix(" %")
+        self._gain_spin.setToolTip(
+            f"Detector gain/HV target. Raised {DCC.GAIN_RAMP_STEP_PCT:g} % every {DCC.GAIN_RAMP_DWELL_S:g} s "
+            f"with an overload check after each step; capped at {DCC.GAIN_LIMIT_PCT:g} %. "
+            "HPM-100-40 on this scope: onset 66 %, plateau 70-80 %, overload ~82 %."
+        )
+        dcc_row.addWidget(self._gain_spin)
+        self._gain_btn = QPushButton("Set gain")
+        self._gain_btn.setEnabled(False)
+        self._gain_btn.clicked.connect(self._start_gain_ramp)
+        dcc_row.addWidget(self._gain_btn)
+        self._gain_lbl = QLabel("gain: -")
+        dcc_row.addWidget(self._gain_lbl)
+        self._gain_thread: threading.Thread | None = None
+        self._gain_error: str | None = None
+        self._trip_shown = None
         self._overload_lbl = QLabel("overload: -")
         self._overload_lbl.setToolTip("DCC_get_overload_state: bit 0 = connector 1, bit 1 = connector 3")
         dcc_row.addWidget(self._overload_lbl)
@@ -717,6 +747,55 @@ class BHRatesWidget(QWidget):
                 detail = (" " + "; ".join(parts)) if parts else ""
             self._set_status(f"DCC outputs {'ENABLED (overload latch cleared)' if enable else 'disabled'}.{detail}")
 
+    def _start_gain_ramp(self) -> None:
+        if self._gain_thread is not None and self._gain_thread.is_alive():
+            return
+        if not self._dcc_modules:
+            return
+        connector = 1 if self._gain_conn.currentText() == "C1" else 3
+        target = self._gain_spin.value()
+        mods = [m.index for m in self._dcc_modules]
+        self._gain_error = None
+
+        def run() -> None:
+            try:
+                for mod in mods:
+                    self._dcc.ramp_gain(mod, target, connector=connector)
+            except Exception as e:
+                self._gain_error = str(e)
+
+        self._gain_btn.setEnabled(False)
+        self._set_status(f"Ramping C{connector} gain to {target:.1f} %...")
+        self._gain_thread = threading.Thread(target=run, name="DCC gain ramp", daemon=True)
+        self._gain_thread.start()
+
+    def _update_gain_ui(self) -> None:
+        connected = bool(self._dcc_modules) and self._dcc.is_open
+        ramping = self._gain_thread is not None and self._gain_thread.is_alive()
+        self._gain_btn.setEnabled(connected and not ramping)
+        if not connected:
+            self._gain_lbl.setText("gain: -")
+            return
+        try:
+            connector = 1 if self._gain_conn.currentText() == "C1" else 3
+            g = self._dcc.gain(self._dcc_modules[0].index, connector)
+            self._gain_lbl.setText(f"gain: {g:.1f} %" + (" (ramping)" if ramping else ""))
+        except Exception:
+            pass
+        if not ramping and self._gain_thread is not None:
+            self._gain_thread = None
+            if self._gain_error:
+                self._set_status(f"Gain not set: {self._gain_error}", error=True)
+            elif self._dcc.last_trip is None or self._dcc.last_trip is self._trip_shown:
+                self._set_status("Gain set.")
+
+    def _check_trip(self) -> None:
+        trip = getattr(self._dcc, "last_trip", None)
+        if trip is not None and trip is not self._trip_shown:
+            self._trip_shown = trip
+            self._set_outputs_ui(connected=True, enabled=False)
+            self._set_status(f"DETECTOR SWITCHED OFF (gain 0, outputs off): {trip[1]}", error=True)
+
     def clear_overload(self) -> None:
         """Clear the DCC overload latch (re-enables outputs the hardware switched off)."""
         failed = []
@@ -747,8 +826,10 @@ class BHRatesWidget(QWidget):
             self._curr_lmt_lbl.setStyleSheet("")
 
     def _poll_dcc(self) -> None:
+        self._update_gain_ui()
         if not self._dcc_modules or not self._dcc.is_open:
             return
+        self._check_trip()
         overload = 0
         curr_lmt = 0
         for mod in self._dcc_modules:
