@@ -29,10 +29,29 @@ from ._log import install_file_log, log, param_name
 
 _log = log.getChild("dcc")
 
-__all__ = ["DCC", "DCCModule", "DCCDLLError", "DCCParam", "GainLimitError", "GAIN_PARAMS"]
+__all__ = ["DCC", "DCCModule", "DCCDLLError", "DCCParam", "GainLimitError", "GAIN_PARAMS",
+           "add_trip_hook", "remove_trip_hook"]
 
 # connector number -> gain/HV parameter (connector 2 has no detector HV)
 GAIN_PARAMS = {1: DCCParam.C1_GAIN_HV, 3: DCCParam.C3_GAIN_HV}
+
+
+# Called as hook(reason) after every DCC.emergency_off, once the detector is already off (e.g.
+# to close the beam shutter). Process-wide, so they cover every DCC instance; a failing hook is
+# logged and the others still run.
+_TRIP_HOOKS: list = []
+
+
+def add_trip_hook(hook) -> None:
+    if hook not in _TRIP_HOOKS:
+        _TRIP_HOOKS.append(hook)
+
+
+def remove_trip_hook(hook) -> None:
+    try:
+        _TRIP_HOOKS.remove(hook)
+    except ValueError:
+        pass
 
 
 class GainLimitError(ValueError):
@@ -443,6 +462,11 @@ class DCC:
                     self._outputs_enabled[m.index] = False
                 except Exception as e:
                     _log.error("emergency_off: outputs off failed on DCC%d: %s", m.index + 1, e)
+        for hook in list(_TRIP_HOOKS):
+            try:
+                hook(reason)
+            except Exception as e:
+                _log.error("emergency_off: trip hook %r failed: %s", hook, e)
         self._stop_guard()
 
     def _start_guard(self) -> None:

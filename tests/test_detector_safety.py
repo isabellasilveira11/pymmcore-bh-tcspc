@@ -204,3 +204,29 @@ def test_guard_sees_rates_of_a_directly_made_spc_session():
     finally:
         spc.close()
     assert spc not in SPC.open_sessions()
+
+
+@requires_dcc_dll
+def test_trip_hooks_run_after_the_detector_is_off(sim_dcc):
+    from pymmcore_bh_tcspc.dcc import add_trip_hook, remove_trip_hook
+
+    dcc, m = sim_dcc
+    dcc.enable_outputs(m, True)
+    dcc.set_parameter(m, DCCParam.C1_GAIN_HV, 10.0)
+    seen = []
+
+    def bad(reason):
+        raise RuntimeError("hook failure must not stop the others")
+
+    def good(reason):  # state at the time the hook runs
+        seen.append((reason, dcc.outputs_enabled(m), dcc.get_parameter(m, DCCParam.C1_GAIN_HV)))
+
+    add_trip_hook(bad)
+    add_trip_hook(good)
+    add_trip_hook(good)  # no duplicates
+    try:
+        dcc.emergency_off("test trip")
+    finally:
+        remove_trip_hook(bad)
+        remove_trip_hook(good)
+    assert seen == [("test trip", False, 0.0)]
