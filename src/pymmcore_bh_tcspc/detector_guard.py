@@ -11,7 +11,7 @@ all outputs are off, so it protects bench scripts and the GUI alike. Every
 Either one calls :meth:`DCC.emergency_off` (gain 0, outputs off) and stops the
 watchdog; the reason is kept in ``DCC.last_trip`` for the GUI to show.
 
-Rates come from ``SPC.last_rates``, which every rate poller (the rates panel,
+Rates come from ``SPC.last_rates`` of every open session (``SPC.open_sessions``), which every rate poller (the rates panel,
 point and imaging acquisitions) refreshes. ``SPC_read_rates`` restarts the DLL's
 integration, so the guard only reads the card itself when nobody else has for
 ``STALE_S`` seconds. With no SPC session open the rate check is skipped and only
@@ -106,12 +106,9 @@ class DetectorGuard:
             return self._rate_source()
         from .spc import SPC
 
-        spc = SPC._instance
-        if spc is None or not getattr(spc, "is_open", False):
-            return None
         now = time.monotonic()
         best = None
-        for m in spc.active_modules:
+        for spc, m in ((s, m) for s in SPC.open_sessions() for m in s.active_modules):
             entry = spc.last_rates.get(m.index)
             if entry is None or now - entry[0] > self.STALE_S:
                 try:

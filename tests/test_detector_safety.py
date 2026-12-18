@@ -30,6 +30,8 @@ def _ini(path) -> configparser.ConfigParser:
 
 
 def test_default_ini_is_safe():
+    # DCC_init returns -2 "not valid configuration file" unless the first line is exactly this
+    assert DEFAULT_DCC_INI.read_text().splitlines()[0] == ";      DCC100 initialisation file"
     assert DEFAULT_DCC_INI.name == "dcc100_hpm.ini" and DEFAULT_DCC_INI != LEGACY_DCC_INI
     m = _ini(DEFAULT_DCC_INI)["dcc_module1"]
     assert float(m["c1_gain_HV"]) == 0 and float(m["c3_gain_HV"]) == 0
@@ -179,3 +181,26 @@ def test_close_zeroes_gain_and_stops_guard(monkeypatch):
         assert dcc.get_parameter(m, DCCParam.C1_GAIN_HV) == 0.0
     finally:
         dcc.release()
+
+
+@requires_dcc_dll
+def test_guard_sees_rates_of_a_directly_made_spc_session():
+    """Bench scripts make SPC(...) themselves, not SPC.instance(): the guard must still see
+    their rates (hardware test 2026-12-18 missed a rate trip because of this)."""
+    from pymmcore_bh_tcspc._dll import find_dll as _find
+    from pymmcore_bh_tcspc.spc import SIMULATION_INI_QC104, SPC, Rates
+
+    if _find("spcm64") is None:
+        pytest.skip("spcm64.dll not found")
+    spc = SPC(SIMULATION_INI_QC104)
+    assert SPC._instance is not spc
+    spc.open()
+    try:
+        assert spc in SPC.open_sessions()
+        for i, mod in enumerate(spc.active_modules):  # fresh values: the guard must not read the card
+            spc.last_rates[mod.index] = (time.monotonic(), Rates(8e7, 1234.0 if i == 0 else 10.0, 0.0, 0.0))
+        guard = DetectorGuard(dcc=None, max_rate=1e6)
+        assert guard.detector_rate() == 1234.0
+    finally:
+        spc.close()
+    assert spc not in SPC.open_sessions()

@@ -16,6 +16,7 @@ import os
 import ctypes as C
 import threading
 import time
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Sequence
@@ -151,6 +152,8 @@ class SPC:
 
     _instance: SPC | None = None
     _instance_lock = threading.Lock()
+    # every open session, shared instance or not (the detector guard reads their rates)
+    _open_sessions: weakref.WeakSet[SPC] = weakref.WeakSet()
 
     def __init__(self, ini_file: str | Path = DEFAULT_INI):
         self.ini_file = Path(ini_file)
@@ -193,6 +196,11 @@ class SPC:
     def is_open(self) -> bool:
         return self._open
 
+    @classmethod
+    def open_sessions(cls) -> list[SPC]:
+        """Every currently open session (whether made with :meth:`instance` or directly)."""
+        return [s for s in list(cls._open_sessions) if s.is_open]
+
     def open(self) -> list[SPCModule]:
         """``SPC_init`` and enumerate modules. Returns the active modules.
 
@@ -220,6 +228,7 @@ class SPC:
                 if fatal:
                     raise SPCDLLError(ret, "SPC_init")
             self._open = True
+            SPC._open_sessions.add(self)
             self._modules = self._enumerate()
             self.recovered = []
             if any(m.is_tdc for m in self.active_modules) and self.ini_file.resolve() == (_CONFIG_DIR / "spcm.ini").resolve():
@@ -333,6 +342,7 @@ class SPC:
                 lib.SPC_close()
             finally:
                 self._open = False
+                SPC._open_sessions.discard(self)
                 self._modules = []
 
     def __enter__(self) -> SPC:
