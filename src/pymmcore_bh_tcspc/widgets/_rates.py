@@ -596,6 +596,16 @@ class BHRatesWidget(QWidget):
             self._connect_btn.setChecked(False)
             self._connect_btn.blockSignals(False)
             return
+        # SPC-QC-104: the ini leaves every input off (TDC_CONTROL 0), so the rates - and the detector
+        # guard's rate check, which reads them - stay at 0 until an acquisition switches them on.
+        # Switch them on here (no-op on other cards; the first ~2 s of readings are held back).
+        enable = getattr(self._spc, "enable_tdc_inputs", None)
+        if enable is not None:
+            for m in self._modules:
+                try:
+                    enable(m.index)
+                except Exception as e:
+                    logging.getLogger(__name__).warning("could not switch on the inputs of module %s: %s", m.index, e)
         note = ""
         if self._spc.is_simulation and len(self._modules) > SIM_MODULE_COUNT:
             select = getattr(self._spc, "select_modules", None)
