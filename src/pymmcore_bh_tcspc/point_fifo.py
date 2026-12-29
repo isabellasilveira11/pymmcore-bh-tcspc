@@ -64,6 +64,7 @@ import numpy as np
 from ._dll import spcm
 from .fcs import FCSCurve, MultiTauCorrelator, save_fcs_csv
 from .gvd import GVD, GVDParam
+from .scope_meta import as_text, npz_fields, snapshot
 from .spc import SPC, SPCParam
 
 __all__ = [
@@ -185,6 +186,8 @@ class PointResult:
     rates: dict[int, dict[str, tuple[float, float]]] = field(default_factory=dict)
     markers: dict[int, int] = field(default_factory=dict)  # marker entries seen (0 with a parked beam)
     timestamp: float = field(default_factory=time.time)
+    # scope state when the result was made (HWP angle, est. power, ...): see scope_meta
+    scope: dict[str, float | int | str | bool] = field(default_factory=snapshot)
     fcs: dict[int, FCSCurve] = field(default_factory=dict)  # module -> autocorrelation (when configured)
     fcs_cross: FCSCurve | None = None  # cross-correlation of the first two modules
     fcs_note: str = ""  # e.g. the live update interval had to grow
@@ -737,7 +740,8 @@ class PointAcquisition:
         return write_fifo_decays_sdt(
             path,
             parts,
-            contents=f"Results from FIFO measurement at the parked beam ({self.config.exposure_s:g} s, {bins} points)",
+            contents=f"Results from FIFO measurement at the parked beam ({self.config.exposure_s:g} s, {bins} points)"
+            + (f"; scope: {as_text(result.scope)}" if result.scope else ""),
         )
 
     # ------------------------------------------------------------------ #
@@ -873,6 +877,7 @@ def save_point_npz(path: str | Path, result: PointResult, mod: int) -> None:
         park_y_percent=offs[1],
         overruns=result.overruns.get(mod, 0),
         timestamp=result.timestamp,
+        **npz_fields(result.scope),
     )
 
 

@@ -77,6 +77,7 @@ import numpy as np
 
 from ._dll import spcm
 from .gvd import GVD, GVDParam
+from .scope_meta import as_text, npz_fields, snapshot
 from .spc import PHOTON_DTYPE, SPC, SPCParam
 
 __all__ = [
@@ -200,6 +201,8 @@ class FifoImage:
     # module -> {"sync": (min, max), "cfd": ..., "tac": ..., "adc": ...} in counts/s, sampled while acquiring
     rates: dict[int, dict[str, tuple[float, float]]] = field(default_factory=dict)
     timestamp: float = field(default_factory=time.time)
+    # scope state when the result was made (HWP angle, est. power, ...): see scope_meta
+    scope: dict[str, float | int | str | bool] = field(default_factory=snapshot)
 
 
 class PhotonBinner:
@@ -1024,6 +1027,7 @@ class FifoImagingAcquisition:
             contents=(
                 f"Results from FIFO_IMAGE measurement ({self.config.format}), {len(mods)} module(s), "
                 f"{cube.shape[1]}x{cube.shape[0]}x{cube.shape[2]}"
+                + (f"; scope: {as_text(image.scope)}" if image.scope else "")
             ),
         )
         return int(sum(np.count_nonzero(image.cubes[m] > 65535) for m in mods))
@@ -1049,6 +1053,7 @@ def save_cube_npz(path: str | Path, image: FifoImage, mod: int) -> None:
         mt_clock_0p1ns=image.mt_clock_0p1ns.get(mod, 0),
         tick_s=image.tick_s.get(mod, image.mt_clock_0p1ns.get(mod, 0) * 1e-10),
         timestamp=image.timestamp,
+        **npz_fields(image.scope),
     )
 
 
